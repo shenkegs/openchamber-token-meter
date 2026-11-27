@@ -2,6 +2,19 @@
 
 Every release of Token Meter, newest first; one line per change, grouped by area — what shipped in that tag.
 
+## [2.2.0] - 2026-11-27
+
+### Added
+
+- Session details in the panel splits a session that ran more than one model: an `N models` chip, closed by default, opens a table with one row per metric (Steps, Share, In, Out, Think, Cache, Cache hit, TTFT, avg t/s, peak t/s, Consumed) and one column per model.
+- The Work Status section offers the same split as a five-row table (Steps, Share, Cache hit, avg t/s, Consumed), read from a slim `cost.models` the service sends to that surface only; an open split still fits the section's height cap.
+- A model with no price card — a local endpoint on a coding plan — keeps its own row with its tokens, steps, measured rates and mean first-token wait, marked unpriced, while the Cost block keeps pricing only what it can price.
+- Steps carry their output and reasoning apart on both the history and the live path, so a model split can report Out and Think separately.
+
+### Changed
+
+- The status surface keeps a trimmed per-model summary (ten fields per model) instead of dropping the whole cost answer.
+
 ## [2.1.0] - 2026-11-26
 
 ### Added
