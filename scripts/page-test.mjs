@@ -681,6 +681,10 @@ const harness = `<!doctype html><meta charset="utf-8"><title>page test</title>
       subsDetailDisplay: doc.querySelector('.subs-detail') ? getComputedStyle(doc.querySelector('.subs-detail')).display : null,
       modelsDisplay: doc.querySelector('.models') ? getComputedStyle(doc.querySelector('.models')).display : null,
       modelsText: doc.querySelector('.models') ? doc.querySelector('.models').innerText.replace(/\\s+/g, ' ').trim() : null,
+      modelsToggleHidden: doc.querySelector('.models-toggle') ? doc.querySelector('.models-toggle').hidden : null,
+      modelsToggleText: doc.querySelector('.models-toggle') ? doc.querySelector('.models-toggle').innerText.replace(/\\s+/g, ' ').trim() : null,
+      modelsDetailDisplay: doc.querySelector('.models-detail') ? getComputedStyle(doc.querySelector('.models-detail')).display : null,
+      modelsDetailText: doc.querySelector('.models-detail') ? doc.querySelector('.models-detail').innerText.replace(/\\s+/g, ' ').trim() : null,
       dotStateNow: (doc.querySelector('.dot') || { dataset: {} }).dataset.state ?? null,
       subRows: [...doc.querySelectorAll('.sub-detail')].map((node) => ({
         member: node.dataset.member,
@@ -1076,6 +1080,7 @@ try {
   // `.block` sets display: flex, which outranks the browser's own [hidden]
   // rule: a single-model session drew an empty "Models" heading.
   check('panel draws no Models block for one model', idle.modelsDisplay === 'none', `${idle.modelsDisplay} "${idle.modelsText}"`);
+  check('panel keeps the models chip off for one model', idle.modelsToggleHidden === true && idle.modelsDetailDisplay === 'none', `${idle.modelsToggleHidden} ${idle.modelsDetailDisplay}`);
   check('panel draws the consumed total', idle.values.some((v) => v.startsWith('49.2M')), idle.values.join(' | '));
   check('panel draws the measured ttft', idle.values.some((v) => v.includes('6.5 s')), idle.values.join(' | '));
   check('panel labels the total average and peak', idle.labels.includes('total avg 79 t/s') && idle.labels.some((l) => l.startsWith('total peak 334')), idle.labels.join(' | '));
@@ -1963,6 +1968,55 @@ try {
     twoRead.modelsDisplay === 'flex' && /Claude Haiku 5\.5/.test(twoRead.modelsText ?? '') && /^generating · 2m/.test(twoRead.statusLabel ?? ''),
     `${twoRead.modelsDisplay} ${twoRead.statusLabel}`,
   );
+  check(
+    'panel offers a models chip and keeps the split closed by default',
+    twoRead.modelsToggleHidden === false && /2 models/.test(twoRead.modelsToggleText ?? '') && twoRead.modelsDetailDisplay === 'none',
+    `${twoRead.modelsToggleHidden} "${twoRead.modelsToggleText}" ${twoRead.modelsDetailDisplay}`,
+  );
+  await panel.click('.models-toggle');
+  const splitOpen = await panel.read();
+  check(
+    'the models chip opens the per-model split',
+    splitOpen.modelsDetailDisplay === 'flex' && /Claude Haiku 5\.5/.test(splitOpen.modelsDetailText ?? ''),
+    `${splitOpen.modelsDetailDisplay} ${String(splitOpen.modelsDetailText).slice(0, 80)}`,
+  );
+  await panel.click('.models-toggle');
+  const splitClosed = await panel.read();
+  check('the models chip closes it again', splitClosed.modelsDetailDisplay === 'none', String(splitClosed.modelsDetailDisplay));
+  // A local-endpoint model carries no card. The split must still list both
+  // models — tokens and steps are known even when no price is — while the Cost
+  // block keeps pricing only what it can price.
+  const twoLocal = state({
+    status: 'idle',
+    cost: {
+      ...state().cost,
+      mode: 'api',
+      priceNote: 'noPrice',
+      models: [
+        { apiValue: null, unpriced: true, consumed: 2000, model: 'u-plan/u2-flash', steps: 40, tokens: { input: 2000, output: 500, reasoning: 300, cacheRead: 900 } },
+        { apiValue: null, unpriced: true, consumed: 1000, model: 'stepfun-cn/step-5-preview', steps: 12, tokens: { input: 1000, output: 200, reasoning: 0, cacheRead: 400 } },
+      ],
+    },
+  });
+  await panel.set(twoLocal);
+  const localRead = await panel.read();
+  check(
+    'unpriced models still offer the split and keep the Cost list pricing-only',
+    localRead.modelsToggleHidden === false && localRead.modelsDisplay === 'none' && /2 models/.test(localRead.modelsToggleText ?? ''),
+    `${localRead.modelsToggleHidden} "${localRead.modelsToggleText}" costModels ${localRead.modelsDisplay}`,
+  );
+  await panel.click('.models-toggle');
+  const localOpen = await panel.read();
+  check(
+    'the split lists both local models with their tokens',
+    localOpen.modelsDetailDisplay === 'flex' &&
+      /u2-flash/.test(localOpen.modelsDetailText ?? '') &&
+      /step-5-preview/.test(localOpen.modelsDetailText ?? '') &&
+      /In 2\.0k 1\.0k/.test(localOpen.modelsDetailText ?? '') &&
+      /Cache hit 45% 40%/.test(localOpen.modelsDetailText ?? '') &&
+      /Consumed 2\.0k 1\.0k/.test(localOpen.modelsDetailText ?? ''),
+    String(localOpen.modelsDetailText).slice(0, 160),
+  );
   await panel.delay(1500);
   await new Promise((resolve) => setTimeout(resolve, 400));
   await panel.switchSession(state({ status: 'idle' }), 'ses_header');
@@ -1971,6 +2025,11 @@ try {
     'panel clears the header and the Models block the moment the session switches',
     headerSwitch.dotStateNow === 'idle' && headerSwitch.statusLabel === 'idle' && headerSwitch.modelsDisplay === 'none',
     `${headerSwitch.dotStateNow} "${headerSwitch.statusLabel}" models ${headerSwitch.modelsDisplay}`,
+  );
+  check(
+    'panel clears the models chip and split the moment the session switches',
+    headerSwitch.modelsToggleHidden === true && headerSwitch.modelsDetailDisplay === 'none',
+    `${headerSwitch.modelsToggleHidden} ${headerSwitch.modelsDetailDisplay}`,
   );
   await panel.delay(0);
   await new Promise((resolve) => setTimeout(resolve, 1800));

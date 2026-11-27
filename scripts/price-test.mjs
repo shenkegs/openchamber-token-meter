@@ -177,11 +177,51 @@ check('CV-18 time tier per step', near(timed.total, 0.45), String(timed.total));
 const empty = value([step({})]);
 check('CV-19 zero tokens do not divide by zero', empty.total === 0 && Number.isFinite(empty.perMillion ?? 0) && empty.priceNote === null, `total ${empty.total}, perMillion ${empty.perMillion}`);
 
+// A local-endpoint model (a coding plan on the user's own network) has no card.
+// The Session details split must still see it: two unpriced models are two
+// groups with their own tokens and steps, marked `unpriced` for the Cost
+// block, which prices only what it can price.
+const localMixed = value([
+  step({ input: 1e6, model: 'u-plan/u2-flash', provider: 'magpie' }),
+  step({ generated: 1e5, model: 'stepfun-cn/step-5-preview', provider: 'magpie' }),
+]);
+check(
+  'CV-22 unpriced models still split the detail',
+  localMixed.models.length === 2 &&
+    localMixed.models.every((entry) => entry.unpriced === true && entry.apiValue === null && entry.rates === null) &&
+    localMixed.models.some((entry) => entry.model === 'u-plan/u2-flash' && entry.tokens.input === 1e6) &&
+    localMixed.unpriced.length === 2 &&
+    localMixed.total === null &&
+    localMixed.priceNote === 'noPrice',
+  `${localMixed.models.length} groups ${JSON.stringify(localMixed.models.map((entry) => entry.model))}`,
+);
+
+const oneLocal = value([step({ input: 1e6, model: 'u-plan/u2-flash', provider: 'magpie' })]);
+check(
+  'CV-23 one unpriced model stays out of the pricing list shape',
+  oneLocal.models.length === 1 && oneLocal.models[0].unpriced === true && oneLocal.unpriced.length === 1,
+  `${oneLocal.models.length} groups`,
+);
+
 const many = Array.from({ length: 1000 }, (_, i) => step({ at: i * 1000, input: 1000 + i, generated: 100 }));
 const started = performance.now();
 const manyValue = value(many, { turnStartedAt: 500 * 1000 });
 const elapsed = performance.now() - started;
 check('CV-20 1,000 steps under 50 ms', elapsed < 50 && near(manyValue.total, manyValue.models.reduce((sum, m) => sum + m.apiValue, 0)), `${elapsed.toFixed(1)} ms`);
+
+// The per-model rows in Session details read four fields a step wire never
+// carries: the output/thinking split, a measured rate pair and the mean first
+// token wait. They are additive on `models`, so an older frame ignores them.
+const ratedSplit = value([{ ...step({ generated: 4000 }), tps: 2000, ms: 2000, ttftMs: 1500 }]);
+check(
+  'CV-21 per-model split: output/thinking and the measured rate pair',
+  ratedSplit.models[0].tokens.output === 4000 &&
+    ratedSplit.models[0].tokens.reasoning === 0 &&
+    ratedSplit.models[0].avgTps === 2000 &&
+    ratedSplit.models[0].peakTps === 2000 &&
+    ratedSplit.models[0].ttftMs === 1500,
+  `${JSON.stringify(ratedSplit.models[0].tokens)} avg ${ratedSplit.models[0].avgTps}`,
+);
 
 // The turn filter used to keep one price object per step (`rows`) only to sum
 // it later; that retained ~450 B per step in the whole tree. The timeline

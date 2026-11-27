@@ -311,6 +311,18 @@ export function computeApiValue(book, steps, { turnStartedAt = null, provider = 
         provider: row.price?.provider ?? row.provider,
         source: row.price?.source ?? null,
         steps: 0,
+        // The split the overview cells show, per model: output alone and the
+        // thinking that rides the output rate. A step recorded before the split
+        // existed carries only the combined count; it lands in output.
+        output: 0,
+        reasoning: 0,
+        // Measured rates for the per-model rows: tokens ÷ span over rated steps
+        // only, the best one, and the mean first-token wait.
+        ratedTokens: 0,
+        ratedMs: 0,
+        peakTps: 0,
+        ttftSum: 0,
+        ttftCount: 0,
       };
       groups.set(row.group, group);
     }
@@ -321,6 +333,19 @@ export function computeApiValue(book, steps, { turnStartedAt = null, provider = 
     group.generated += row.generated;
     group.cacheRead += row.cacheRead;
     group.cacheWrite += row.cacheWrite;
+    // The token split and the rate pair are per model, so a session that
+    // switched models mid-way reads as its own history instead of a blend.
+    group.output += step.output ?? step.tokens ?? 0;
+    group.reasoning += step.reasoning ?? 0;
+    if (!step.aborted && step.tps > 0) {
+      group.ratedTokens += step.tokens ?? 0;
+      group.ratedMs += step.ms ?? 0;
+      if (step.tps > group.peakTps) group.peakTps = step.tps;
+    }
+    if (step.ttftMs > 0) {
+      group.ttftSum += step.ttftMs;
+      group.ttftCount += 1;
+    }
     if (!row.unpriced) {
       group.priced += 1;
       group.pricedConsumed += row.consumed;
@@ -410,26 +435,44 @@ export function computeApiValue(book, steps, { turnStartedAt = null, provider = 
     }
   }
 
+  // Every model the tree ran, priced or not. A local-endpoint model (a coding
+  // plan served from the user's own network) carries no card, and the Session
+  // details split still shows its tokens, steps and rates; `unpriced` marks it
+  // so the Cost block keeps pricing only what it can price.
   const models = [...groups.values()]
-    .filter((group) => group.priced > 0)
     .map((group) => ({
-      apiValue: group.apiValue,
+      apiValue: group.priced > 0 ? group.apiValue : null,
       billed: group.billed,
       consumed: group.consumed,
-      coverage: group.coverage,
-      drift: group.drift,
-      match: group.match,
+      coverage: group.priced > 0 ? group.coverage : 0,
+      drift: group.drift ?? null,
+      match: group.match ?? null,
       model: group.model,
-      name: group.name,
+      name: group.name ?? null,
       provider: group.provider,
-      rates: group.rates,
-      source: group.source,
+      rates: group.rates ?? null,
+      source: group.source ?? null,
       steps: group.steps,
-      tier: group.tier,
-      timeTier: group.timeTier,
-      tokens: { cacheRead: group.cacheRead, cacheWrite: group.cacheWrite, generated: group.generated, input: group.freshInput },
+      tier: group.tier ?? null,
+      timeTier: group.timeTier ?? null,
+      unpriced: group.priced === 0,
+      tokens: {
+        cacheRead: group.cacheRead,
+        cacheWrite: group.cacheWrite,
+        generated: group.generated,
+        input: group.freshInput,
+        output: group.output,
+        reasoning: group.reasoning,
+      },
+      avgTps: group.ratedMs > 0 ? Math.round((group.ratedTokens / group.ratedMs) * 1000 * 10) / 10 : 0,
+      peakTps: Math.round(group.peakTps * 10) / 10,
+      ttftMs: group.ttftCount > 0 ? Math.round(group.ttftSum / group.ttftCount) : null,
     }))
-    .sort((a, b) => b.apiValue - a.apiValue || a.model.localeCompare(b.model));
+    .sort((a, b) => {
+      if (a.unpriced !== b.unpriced) return a.unpriced ? 1 : -1;
+      if (a.unpriced) return b.consumed - a.consumed || a.model.localeCompare(b.model);
+      return b.apiValue - a.apiValue || a.model.localeCompare(b.model);
+    });
 
   const unpriced = [...groups.values()]
     .filter((group) => group.priced === 0)

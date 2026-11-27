@@ -55,6 +55,11 @@ https://github.com/omkardamame/openchamber-token-meter.git
   and peak rate and when it last moved; clicking one filters the step chart to
   it.
 - **Totals** — In, Out, Think, Total out, Cache, Cache hit, TTFT, Consumed.
+  When the tree ran more than one model, an `N models` chip in Session details
+  opens each model's own numbers: tokens, step count, its share of the tree,
+  cache hit, average and peak rate, and the mean first-token wait. A
+  local-endpoint model without a published rate is listed too — its tokens and
+  steps are real even when no price is.
 - **Cost** — the session's **API value**: what its tokens would cost at the
   model's published list rates, for the session and its subagents. The recorded
   charge sits beside it as `billed`, which is `$0` on a subscription. The model's

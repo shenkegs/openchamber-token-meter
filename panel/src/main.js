@@ -81,6 +81,10 @@ let sessionTitle = '';
 let subsDetailOpen = false;
 let subsDetailUntil = 0;
 let subsDetailKey = '';
+// The per-model detail under Session details: a chip opens it, so a rail that
+// ran two models stays exactly as tall as any other until the reader asks.
+let modelsDetailOpen = false;
+let modelsDetailKey = '';
 let stepHover = null;
 let lastDrawnSteps = null;
 let lastDrawnLimit = null;
@@ -189,8 +193,9 @@ function build() {
         <div class="block-head" title="Every subagent session in this tree"><span>Subagent sessions</span><span class="block-meta subs-detail-meta"></span></div>
         <div class="subs-detail-list"></div>
       </section>
-      <div class="block-head" title="Every step since the session started, not one turn"><span>Session details</span><span class="block-meta totals-source"></span><button type="button" class="chip subs-toggle" hidden></button></div>
+      <div class="block-head" title="Every step since the session started, not one turn"><span>Session details</span><span class="block-meta totals-source"></span><button type="button" class="chip models-toggle" hidden></button><button type="button" class="chip subs-toggle" hidden></button></div>
       <div class="grid totals-grid"></div>
+      <div class="models-detail" hidden></div>
     </section>
 
     <section class="block cost">
@@ -242,6 +247,8 @@ function build() {
     axisTo: app.querySelector('.axis-to'),
     grid: app.querySelector('.grid'),
     source: app.querySelector('.totals-source'),
+    modelsToggle: app.querySelector('.models-toggle'),
+    modelsDetail: app.querySelector('.models-detail'),
     costTotal: app.querySelector('.cost-total'),
     costTurn: app.querySelector('.cost-turn'),
     costModel: app.querySelector('.cost-model'),
@@ -382,7 +389,7 @@ function sourceLine(cost, source) {
   const line = el('div', 'rate-source');
   const parts = [source ?? 'published'];
   if (cost.rates?.checkedAt) parts.push(cost.rates.checkedAt);
-  const models = Array.isArray(cost.models) ? cost.models : null;
+  const models = (Array.isArray(cost.models) ? cost.models : null)?.filter((entry) => !entry.unpriced) ?? null;
   if (models && models.length > 1) parts.push(`+${models.length - 1} model${models.length === 2 ? '' : 's'}`);
   line.textContent = parts.join(' · ');
   if (cost.drift) line.append(el('span', 'rate-flag', ' price drift'));
@@ -408,7 +415,7 @@ function ratesTitle(cost, source) {
       `API value $${cost.total.toFixed(4)} against $${(cost.billed?.total ?? 0).toFixed(4)} recorded (${(cost.drift.relative * 100).toFixed(1)}%)`,
     );
   }
-  const models = Array.isArray(cost.models) ? cost.models : null;
+  const models = (Array.isArray(cost.models) ? cost.models : null)?.filter((entry) => !entry.unpriced) ?? null;
   if (models && models.length > 1) {
     parts.push(
       `this total covers ${models
@@ -1476,7 +1483,7 @@ function closeSubsDetail() {
 
 /** Every model the tree ran, with what it contributed and what was billed. */
 function paintModels(cost) {
-  const models = Array.isArray(cost?.models) ? cost.models : [];
+  const models = (Array.isArray(cost?.models) ? cost.models : []).filter((model) => !model.unpriced);
   if (models.length < 2) {
     ui.models.hidden = true;
     return;
@@ -1496,6 +1503,102 @@ function paintModels(cost) {
     nodes.push(row);
   }
   ui.modelsList.replaceChildren(...nodes);
+}
+
+/**
+ * The per-model detail under Session details. Closed by default: a session
+ * that switched models is exactly as tall as any other, and one chip opens a
+ * table of the overview's own numbers — one row per metric, one column per
+ * model — so each model keeps its tokens, steps, rate pair and mean
+ * first-token wait. Hidden entirely for a single-model session: the overview
+ * grid above already is that model.
+ */
+function paintModelDetail(data) {
+  const models = Array.isArray(data?.cost?.models) ? data.cost.models : [];
+  const toggle = ui.modelsToggle;
+  if (models.length < 2) {
+    modelsDetailOpen = false;
+    modelsDetailKey = '';
+    toggle.hidden = true;
+    ui.modelsDetail.hidden = true;
+    ui.modelsDetail.replaceChildren();
+    return;
+  }
+  toggle.hidden = false;
+  toggle.textContent = `${models.length} models ${modelsDetailOpen ? '▴' : '▾'}`;
+  toggle.setAttribute('aria-expanded', modelsDetailOpen ? 'true' : 'false');
+  toggle.title = modelsDetailOpen
+    ? 'every model this tree ran, with its own tokens, steps and rates · close'
+    : 'every model this tree ran, with its own tokens, steps and rates';
+  if (!modelsDetailOpen) {
+    ui.modelsDetail.hidden = true;
+    ui.modelsDetail.replaceChildren();
+    modelsDetailKey = '';
+    return;
+  }
+  ui.modelsDetail.hidden = false;
+  const totalConsumed = Number(data?.totals?.consumed ?? 0);
+  // Rebuilt only when the numbers move, not on every answer.
+  const key =
+    models
+      .map((entry) => {
+        const tokens = entry.tokens ?? {};
+        return `${entry.provider}/${entry.model}|${entry.steps}|${entry.consumed}|${tokens.input}|${tokens.output}|${tokens.reasoning}|${tokens.cacheRead}|${entry.avgTps}|${entry.peakTps}|${entry.ttftMs}`;
+      })
+      .join('~') + `|${totalConsumed}`;
+  if (key === modelsDetailKey) return;
+  modelsDetailKey = key;
+  // A card carries its display name; a local-endpoint model has none, so the
+  // column takes the last path segment and the tooltip keeps the full id.
+  const labelOf = (entry) => entry.name || String(entry.model ?? '').split('/').pop() || 'model';
+  const cell = (entry, read) => {
+    const value = read(entry);
+    return value === null ? el('td', 'models-dim', '—') : el('td', null, String(value));
+  };
+  const table = el('table', 'models-table');
+  const headRow = el('tr');
+  headRow.append(el('th'));
+  for (const entry of models) {
+    const th = el('th');
+    const label = el('span', 'models-col', labelOf(entry));
+    label.title = [entry.provider, entry.model].filter(Boolean).join('/');
+    th.append(label);
+    headRow.append(th);
+  }
+  const thead = el('thead');
+  thead.append(headRow);
+  table.append(thead);
+  const tbody = el('tbody');  const rows = [
+    ['Steps', (entry) => Number(entry.steps ?? 0)],
+    ['Share', (entry) => (totalConsumed > 0 ? percent(Number(entry.consumed ?? 0) / totalConsumed, 1) : null)],
+    ['In', (entry) => compact((entry.tokens ?? {}).input ?? 0)],
+    ['Out', (entry) => compact((entry.tokens ?? {}).output ?? 0)],
+    ['Think', (entry) => compact((entry.tokens ?? {}).reasoning ?? 0)],
+    ['Cache', (entry) => compact((entry.tokens ?? {}).cacheRead ?? 0)],
+    // The overview cell's own rate: reads against everything the model consumed.
+    [
+      'Cache hit',
+      (entry) => {
+        const consumed = Number(entry.consumed ?? 0);
+        const read = Number((entry.tokens ?? {}).cacheRead ?? 0);
+        return consumed > 0 ? percent(read / consumed, 1) : null;
+      },
+    ],
+    ['TTFT', (entry) => (Number.isFinite(entry.ttftMs) && entry.ttftMs > 0 ? seconds(entry.ttftMs) : null)],
+    ['avg t/s', (entry) => (Number(entry.avgTps ?? 0) > 0 ? Math.round(Number(entry.avgTps)) : null)],
+    ['peak t/s', (entry) => (Number(entry.peakTps ?? 0) > 0 ? Math.round(Number(entry.peakTps)) : null)],
+    ['Consumed', (entry) => compact(entry.consumed ?? 0), true],
+  ];
+  for (const [label, read, total] of rows) {
+    const tr = el('tr', total ? 'models-total' : '');
+    tr.append(el('td', null, label));
+    for (const entry of models) tr.append(cell(entry, read));
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  const scroll = el('div', 'models-table-scroll');
+  scroll.append(table);
+  ui.modelsDetail.replaceChildren(scroll);
 }
 
 function paintSubsDetail(members, total = 0) {
@@ -1762,6 +1865,7 @@ function render(data) {
   paintCells(rowNodes, data);
   paintCost(data);
   paintModels(data.cost);
+  paintModelDetail(data);
   paintBudget(data);
   const totals = data.totals ?? {};
   // `live` says the session is working right now, not where the numbers came
@@ -1983,6 +2087,14 @@ host.onReady((ctx) => {
       if (subsDetailOpen) openSubsDetail();
       else closeSubsDetail();
     });
+    // The per-model split opens from its chip and stays as the reader left it;
+    // a session switch closes it with everything else that belongs to the
+    // session that left.
+    ui.modelsToggle.addEventListener('click', () => {
+      modelsDetailOpen = !modelsDetailOpen;
+      modelsDetailKey = '';
+      if (current) paintModelDetail(current);
+    });
     ui.footCopy.addEventListener('click', async () => {
       if (!current) return;
       const text = statsMarkdown(current);
@@ -2186,6 +2298,11 @@ host.onReady((ctx) => {
   ui.subsDetailList.replaceChildren();
   ui.subsDetailMeta.textContent = '';
   ui.subsToggle.hidden = true;
+  modelsDetailOpen = false;
+  modelsDetailKey = '';
+  ui.modelsToggle.hidden = true;
+  ui.modelsDetail.hidden = true;
+  ui.modelsDetail.replaceChildren();
   // The drawn chart belongs to the session that left: force the empty one, and
   // never let the idle skip compare against the previous session's drawing.
   lastDrawnSteps = null;

@@ -360,6 +360,10 @@ function stepFromMessage(message) {
     model: typeof message.model?.id === 'string' ? message.model.id : null,
     provider: typeof message.model?.providerID === 'string' ? message.model.providerID : null,
     tokens: output,
+    // The split behind `tokens`: the per-model rows show output and thinking
+    // apart, as the overview cells do.
+    output: tokens.output ?? 0,
+    reasoning: tokens.reasoning ?? 0,
     total: (tokens.input ?? 0) + output,
     cost: typeof message.cost === 'number' ? message.cost : 0,
     cacheRead: tokens.cache?.read ?? 0,
@@ -589,6 +593,8 @@ export function applyEvent(collector, event) {
           model: stream?.model ?? collector.model,
           provider: stream?.provider ?? collector.provider,
           tokens: output,
+          output: tokens.output,
+          reasoning: tokens.reasoning,
           total: tokens.input + output,
           cost: typeof data.cost === 'number' ? data.cost : 0,
           cacheRead: tokens.cacheRead,
@@ -1246,7 +1252,17 @@ export function snapshot(collector, now = Date.now(), tree = [collector], priceB
                   steps: entry.steps,
                   tier: entry.tier,
                   timeTier: entry.timeTier,
+                  // The per-model split the detail rows draw: the token
+                  // breakdown the overview cells use, the measured rate pair
+                  // and the mean first-token wait. Additive; an older frame
+                  // ignores them. `unpriced` marks a model with no card (a
+                  // local endpoint): its tokens and steps still count, the
+                  // Cost block keeps pricing only what it can price.
                   tokens: entry.tokens,
+                  unpriced: entry.unpriced === true,
+                  avgTps: Math.round((entry.avgTps ?? 0) * 10) / 10,
+                  peakTps: Math.round((entry.peakTps ?? 0) * 10) / 10,
+                  ttftMs: entry.ttftMs ?? null,
                 })),
               }
             : {}),

@@ -363,7 +363,14 @@ function computeApiValue(book, steps, { turnStartedAt = null, provider = null, m
         pricedConsumed: 0,
         provider: row.price?.provider ?? row.provider,
         source: row.price?.source ?? null,
-        steps: 0
+        steps: 0,
+        output: 0,
+        reasoning: 0,
+        ratedTokens: 0,
+        ratedMs: 0,
+        peakTps: 0,
+        ttftSum: 0,
+        ttftCount: 0
       };
       groups.set(row.group, group);
     }
@@ -374,6 +381,18 @@ function computeApiValue(book, steps, { turnStartedAt = null, provider = null, m
     group.generated += row.generated;
     group.cacheRead += row.cacheRead;
     group.cacheWrite += row.cacheWrite;
+    group.output += step.output ?? step.tokens ?? 0;
+    group.reasoning += step.reasoning ?? 0;
+    if (!step.aborted && step.tps > 0) {
+      group.ratedTokens += step.tokens ?? 0;
+      group.ratedMs += step.ms ?? 0;
+      if (step.tps > group.peakTps)
+        group.peakTps = step.tps;
+    }
+    if (step.ttftMs > 0) {
+      group.ttftSum += step.ttftMs;
+      group.ttftCount += 1;
+    }
     if (!row.unpriced) {
       group.priced += 1;
       group.pricedConsumed += row.consumed;
@@ -462,23 +481,40 @@ function computeApiValue(book, steps, { turnStartedAt = null, provider = null, m
       }
     }
   }
-  const models = [...groups.values()].filter((group) => group.priced > 0).map((group) => ({
-    apiValue: group.apiValue,
+  const models = [...groups.values()].map((group) => ({
+    apiValue: group.priced > 0 ? group.apiValue : null,
     billed: group.billed,
     consumed: group.consumed,
-    coverage: group.coverage,
-    drift: group.drift,
-    match: group.match,
+    coverage: group.priced > 0 ? group.coverage : 0,
+    drift: group.drift ?? null,
+    match: group.match ?? null,
     model: group.model,
-    name: group.name,
+    name: group.name ?? null,
     provider: group.provider,
-    rates: group.rates,
-    source: group.source,
+    rates: group.rates ?? null,
+    source: group.source ?? null,
     steps: group.steps,
-    tier: group.tier,
-    timeTier: group.timeTier,
-    tokens: { cacheRead: group.cacheRead, cacheWrite: group.cacheWrite, generated: group.generated, input: group.freshInput }
-  })).sort((a, b) => b.apiValue - a.apiValue || a.model.localeCompare(b.model));
+    tier: group.tier ?? null,
+    timeTier: group.timeTier ?? null,
+    unpriced: group.priced === 0,
+    tokens: {
+      cacheRead: group.cacheRead,
+      cacheWrite: group.cacheWrite,
+      generated: group.generated,
+      input: group.freshInput,
+      output: group.output,
+      reasoning: group.reasoning
+    },
+    avgTps: group.ratedMs > 0 ? Math.round(group.ratedTokens / group.ratedMs * 1000 * 10) / 10 : 0,
+    peakTps: Math.round(group.peakTps * 10) / 10,
+    ttftMs: group.ttftCount > 0 ? Math.round(group.ttftSum / group.ttftCount) : null
+  })).sort((a, b) => {
+    if (a.unpriced !== b.unpriced)
+      return a.unpriced ? 1 : -1;
+    if (a.unpriced)
+      return b.consumed - a.consumed || a.model.localeCompare(b.model);
+    return b.apiValue - a.apiValue || a.model.localeCompare(b.model);
+  });
   const unpriced = [...groups.values()].filter((group) => group.priced === 0).map((group) => ({ consumed: group.consumed, model: group.model, provider: group.provider }));
   drifted.sort((a, b) => Math.abs(b.relative) - Math.abs(a.relative));
   const billedTouched = billedTotal > 0;
@@ -796,6 +832,8 @@ function stepFromMessage(message) {
     model: typeof message.model?.id === "string" ? message.model.id : null,
     provider: typeof message.model?.providerID === "string" ? message.model.providerID : null,
     tokens: output,
+    output: tokens.output ?? 0,
+    reasoning: tokens.reasoning ?? 0,
     total: (tokens.input ?? 0) + output,
     cost: typeof message.cost === "number" ? message.cost : 0,
     cacheRead: tokens.cache?.read ?? 0,
@@ -1005,6 +1043,8 @@ function applyEvent(collector, event) {
           model: stream?.model ?? collector.model,
           provider: stream?.provider ?? collector.provider,
           tokens: output,
+          output: tokens.output,
+          reasoning: tokens.reasoning,
           total: tokens.input + output,
           cost: typeof data.cost === "number" ? data.cost : 0,
           cacheRead: tokens.cacheRead,
@@ -1141,17 +1181,17 @@ function modelRates(steps, model, provider = null) {
   if (rows.length < 8 || !rows.some((row) => row[2] > 0))
     return null;
   const n = 3;
-  const scale2 = Array.from({ length: n }, (_, column) => Math.sqrt(rows.reduce((sum, row) => sum + row[column] * row[column], 0) / rows.length));
-  if (scale2.some((value) => !(value > 0)))
+  const scale = Array.from({ length: n }, (_, column) => Math.sqrt(rows.reduce((sum, row) => sum + row[column] * row[column], 0) / rows.length));
+  if (scale.some((value) => !(value > 0)))
     return null;
   const a = Array.from({ length: n }, () => Array(n).fill(0));
   const b = Array(n).fill(0);
   for (const row of rows) {
     for (let i = 0;i < n; i += 1) {
-      const left = row[i] / scale2[i];
+      const left = row[i] / scale[i];
       b[i] += left * row[3];
       for (let j = 0;j < n; j += 1)
-        a[i][j] += left * (row[j] / scale2[j]);
+        a[i][j] += left * (row[j] / scale[j]);
     }
   }
   const maxPivot = Math.max(...a.map((row, i) => Math.abs(row[i])));
@@ -1174,7 +1214,7 @@ function modelRates(steps, model, provider = null) {
       b[row] -= factor * b[column];
     }
   }
-  const x = b.map((value, i) => value / a[i][i] / scale2[i]);
+  const x = b.map((value, i) => value / a[i][i] / scale[i]);
   if (x.some((value) => !Number.isFinite(value) || value < -0.000001))
     return null;
   let error = 0;
@@ -1207,28 +1247,28 @@ function snapshot(collector, now = Date.now(), tree = [collector], priceBook = n
   const stepsKey = members.map((member) => `${member.id}:${member.seqEpoch ?? 0}:${member.stepsSeq}:${member.steps.length}`).join("|");
   let derived = collector.derived;
   if (derived?.key !== stepsKey) {
-    const steps2 = [];
-    const subOwner2 = new Map;
+    const steps = [];
+    const subOwner = new Map;
     for (const member of members) {
       for (const step of member.steps) {
-        steps2.push(step);
+        steps.push(step);
         if (member !== collector)
-          subOwner2.set(step, member.id);
+          subOwner.set(step, member.id);
       }
     }
-    steps2.sort((a, b) => a.at - b.at);
-    const shownSteps2 = steps2.slice(-MAX_STEPS);
-    const mainSteps = steps2.filter((step) => !subOwner2.has(step));
-    const rates2 = ratesOf(steps2);
-    const mainRates2 = mainSteps.length < steps2.length ? ratesOf(mainSteps) : null;
+    steps.sort((a, b) => a.at - b.at);
+    const shownSteps = steps.slice(-MAX_STEPS);
+    const mainSteps = steps.filter((step) => !subOwner.has(step));
+    const rates = ratesOf(steps);
+    const mainRates = mainSteps.length < steps.length ? ratesOf(mainSteps) : null;
     derived = {
       key: stepsKey,
-      steps: steps2,
-      subOwner: subOwner2,
-      shownSteps: shownSteps2,
-      rates: rates2,
-      mainRates: mainRates2,
-      wire: shownSteps2.map((step) => ({
+      steps,
+      subOwner,
+      shownSteps,
+      rates,
+      mainRates,
+      wire: shownSteps.map((step) => ({
         tokens: step.tokens,
         in: Math.max(0, (step.total ?? step.tokens) - step.tokens),
         ms: step.ms,
@@ -1236,7 +1276,7 @@ function snapshot(collector, now = Date.now(), tree = [collector], priceBook = n
         aborted: step.aborted,
         at: step.at,
         cost: Math.round((step.cost ?? 0) * 1e6) / 1e6,
-        ...subOwner2.has(step) ? { sub: subOwner2.get(step) } : {}
+        ...subOwner.has(step) ? { sub: subOwner.get(step) } : {}
       })),
       ratesByModel: new Map
     };
@@ -1509,7 +1549,11 @@ function snapshot(collector, now = Date.now(), tree = [collector], priceBook = n
           steps: entry.steps,
           tier: entry.tier,
           timeTier: entry.timeTier,
-          tokens: entry.tokens
+          tokens: entry.tokens,
+          unpriced: entry.unpriced === true,
+          avgTps: Math.round((entry.avgTps ?? 0) * 10) / 10,
+          peakTps: Math.round((entry.peakTps ?? 0) * 10) / 10,
+          ttftMs: entry.ttftMs ?? null
         }))
       } : {},
       tariff: tariffWire
@@ -7275,12 +7319,12 @@ function createService({
   })();
   const subscribeTypes = [...LIVE_TYPES].filter((type) => type !== "session.usage.recorded");
   let filterStream = true;
-  const apiGet = async (path3) => {
+  const apiGet = async (path) => {
     if (!base)
       throw new Error("OpenCode access is not available");
     if (!upstreamIsLoopback)
       throw new Error("OpenCode access is not on loopback; refusing to send the token");
-    const answer = await fetchImpl(`${base}${path3}`, {
+    const answer = await fetchImpl(`${base}${path}`, {
       headers: { authorization: `Bearer ${token}`, accept: "application/json" },
       ...typeof AbortSignal?.timeout === "function" ? { signal: AbortSignal.timeout(API_TIMEOUT_MS) } : {}
     });

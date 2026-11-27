@@ -393,8 +393,9 @@ cost: {
   // only when the tree used more than one model
   models: [
     { provider, model, name, source, match, apiValue, billed,
-      tokens: { input, generated, cacheRead, cacheWrite },
-      consumed, coverage, rates, tier, timeTier, drift, steps },
+      tokens: { input, output, reasoning, cacheRead, cacheWrite, generated },
+      consumed, coverage, rates, tier, timeTier, drift, steps,
+      avgTps, peakTps, ttftMs, unpriced },
   ],
   tariff: { /* existing shape; time tiers for the current model */ },
 }
@@ -402,8 +403,22 @@ cost: {
 
 - `total` is `null` only when no step has a price. A free model priced at `$0`
   has `total: 0`, `coverage: 1`, `priceNote: 'free'`.
-- `models` is omitted when there is one model; the panel uses `rates` and the
-  `Cost` total.
+- `models` is omitted when the tree used fewer than two models. Groups are made
+  per priced card and per unpriced model identity, so a local-endpoint model
+  (a coding plan with no card) keeps its own row: `unpriced: true`,
+  `apiValue: null`, `rates: null`, but `steps` and `tokens` intact. The Cost
+  block filters those out and keeps pricing only what it can price.
+- `tokens` splits a model's tokens the way the overview cells do: fresh input,
+  output alone, the reasoning that rides the output rate, and both cache
+  directions. `avgTps` / `peakTps` follow the tree's `rates` rules (rated,
+  non-aborted steps only), and `ttftMs` is the mean first-token wait over the
+  model's steps that measured one (`null` otherwise). The Session details chip
+  draws these as `N models`: closed by default, so a multi-model session is the
+  same height as any other, opened on demand into a table with one row per
+  metric (Steps, Share, In, Out, Think, Cache, Cache hit, TTFT, avg, peak,
+  Consumed) and one column per model; Cache hit is the overview cell's own
+  rate, `tokens.cacheRead / consumed`. An older service omits the fields and
+  the chip stays off.
 - Keep `tariff` exactly as today for OpenCode Go/DeepSeek. The panel still
   draws both sides.
 - `ratesNote` keeps the old recovery reasons for the tooltip; new code should
