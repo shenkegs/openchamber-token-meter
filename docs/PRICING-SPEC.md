@@ -407,8 +407,7 @@ cost: {
   per priced card and per unpriced model identity, so a local-endpoint model
   (a coding plan with no card) keeps its own row: `unpriced: true`,
   `apiValue: null`, `rates: null`, but `steps` and `tokens` intact. The Cost
-  block filters those out and keeps pricing only what it can price.
-- `tokens` splits a model's tokens the way the overview cells do: fresh input,
+  block filters those out and keeps pricing only what it can price.- `tokens` splits a model's tokens the way the overview cells do: fresh input,
   output alone, the reasoning that rides the output rate, and both cache
   directions. `avgTps` / `peakTps` follow the tree's `rates` rules (rated,
   non-aborted steps only), and `ttftMs` is the mean first-token wait over the
@@ -741,7 +740,7 @@ With the fixture book:
 | UI-17 | free | `$0.0000`, free label |
 | UI-18 | CSS | no overflow at 300 px |
 | UI-19 | legacy shape | old cost fields do not crash |
-| UI-20 | status frame | unchanged |
+| UI-20 | status frame | cells and spark unchanged; an `N models` chip opens a five-row table (Steps, Share, Cache hit, avg t/s, Consumed) per model, hidden for one model and cleared on session switch |
 | UI-21 | zero steps, known card | `waiting for the first step`, not a table of zeroes |
 | UI-22 | override / active tier | `manual` row; `context >Nk` row with that band's four rates |
 | UI-23 | partial total | the tooltip names the model the `≥` leaves out |

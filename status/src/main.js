@@ -1,6 +1,6 @@
 import { HostRequestError, connectHost } from '@openchamber/sdk';
 import { applyHostReady, mountBanner } from '@openchamber/sdk/ui';
-import { seconds } from '../../shared/summary.js';
+import { compact, percent, seconds } from '../../shared/summary.js';
 import { compress, createCurveMotion, drawDue, easeToward, nextScale, seriesPoints, smoothPath } from '../../shared/chart.js';
 import { dotState, mountCells, paintCells } from '../../shared/cells.js';
 import { el } from '../../shared/dom.js';
@@ -39,6 +39,8 @@ let shownTps = 0;
 let lastRounded = -1;
 let streamingNow = false;
 let lastTier = '';
+let modelsOpen = false;
+let modelsKey = '';
 
 // The same rule as the panel: a reader who asked for less motion reads the
 // measured number, drawn without the easing travel.
@@ -115,6 +117,10 @@ function build() {
       <svg class="spark" data-chart="spark" height="30" aria-hidden="true"></svg>
     </div>
     <div class="grid totals-grid"></div>
+    <div class="models" hidden>
+      <button class="models-toggle" type="button" aria-expanded="false" title="every model this session ran, with its own numbers · open"></button>
+      <div class="models-detail" hidden></div>
+    </div>
   `;
   root.append(app);
   return {
@@ -125,6 +131,9 @@ function build() {
     lastRest: app.querySelector('.last-rest'),
     spark: app.querySelector('[data-chart="spark"]'),
     grid: app.querySelector('.grid'),
+    models: app.querySelector('.models'),
+    modelsToggle: app.querySelector('.models-toggle'),
+    modelsDetail: app.querySelector('.models-detail'),
   };
 }
 
@@ -192,8 +201,103 @@ function clearNotice() {
   if (notice) notice.textContent = '';
 }
 
+/**
+ * The per-model split, in the strip's own shape: one chip, closed by default,
+ * that opens a table with five rows — the ones that answer "which model did
+ * the work" without turning a one-line section into a dashboard. Hidden for a
+ * single-model session: the cells above already are that model. The rows are
+ * the panel's own, read from the same slim `cost.models` the service sends.
+ * The rows are kept tight (10 px, no cell padding) because the section caps
+ * its own height: an open split must still fit under it.
+ */
+function closeModelsSplit() {
+  modelsOpen = false;
+  modelsKey = '';
+  if (!ui) return;
+  ui.modelsDetail.hidden = true;
+  ui.modelsDetail.replaceChildren();
+}
+
+function paintModels(data) {
+  const models = Array.isArray(data?.cost?.models) ? data.cost.models : [];
+  if (models.length < 2) {
+    closeModelsSplit();
+    ui.models.hidden = true;
+    return;
+  }
+  ui.models.hidden = false;
+  ui.modelsToggle.textContent = `${models.length} models ${modelsOpen ? '▴' : '▾'}`;
+  ui.modelsToggle.setAttribute('aria-expanded', modelsOpen ? 'true' : 'false');
+  ui.modelsToggle.title = modelsOpen
+    ? 'every model this session ran, with its own numbers · close'
+    : 'every model this session ran, with its own numbers · open';
+  if (!modelsOpen) {
+    ui.modelsDetail.hidden = true;
+    ui.modelsDetail.replaceChildren();
+    modelsKey = '';
+    return;
+  }  ui.modelsDetail.hidden = false;
+  const totalConsumed = Number(data?.totals?.consumed ?? 0);
+  // Rebuilt only when the numbers move, not on every answer.
+  const key =
+    models
+      .map((entry) => {
+        const tokens = entry.tokens ?? {};
+        return `${entry.provider}/${entry.model}|${entry.steps}|${entry.consumed}|${tokens.cacheRead}|${entry.avgTps}|${entry.peakTps}|${entry.ttftMs}`;
+      })
+      .join('~') + `|${totalConsumed}`;
+  if (key === modelsKey) return;
+  modelsKey = key;
+  // A card carries its display name; a local-endpoint model has none, so the
+  // column takes the last path segment and the tooltip keeps the full id.
+  const labelOf = (entry) => entry.name || String(entry.model ?? '').split('/').pop() || 'model';
+  const cell = (entry, read) => {
+    const value = read(entry);
+    return value === null ? el('td', 'models-dim', '—') : el('td', null, String(value));
+  };
+  const table = el('table', 'models-table');
+  const headRow = el('tr');
+  headRow.append(el('th'));
+  for (const entry of models) {
+    const th = el('th');
+    const label = el('span', 'models-col', labelOf(entry));
+    label.title = [entry.provider, entry.model].filter(Boolean).join('/');
+    th.append(label);
+    headRow.append(th);
+  }
+  const thead = el('thead');
+  thead.append(headRow);
+  table.append(thead);
+  const tbody = el('tbody');
+  const rows = [
+    ['Steps', (entry) => Number(entry.steps ?? 0)],
+    ['Share', (entry) => (totalConsumed > 0 ? percent(Number(entry.consumed ?? 0) / totalConsumed, 1) : null)],
+    [
+      'Cache hit',
+      (entry) => {
+        const consumed = Number(entry.consumed ?? 0);
+        const read = Number((entry.tokens ?? {}).cacheRead ?? 0);
+        return consumed > 0 ? percent(read / consumed, 1) : null;
+      },
+    ],
+    ['avg t/s', (entry) => (Number(entry.avgTps ?? 0) > 0 ? Math.round(Number(entry.avgTps)) : null)],
+    ['Consumed', (entry) => compact(entry.consumed ?? 0), true],
+  ];
+  for (const [label, read, total] of rows) {
+    const tr = el('tr', total ? 'models-total' : '');
+    tr.append(el('td', null, label));
+    for (const entry of models) tr.append(cell(entry, read));
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  ui.modelsDetail.replaceChildren(table);
+}
+
 function render(data) {
   if (data.ok === false) {
+    // An error is not a moment to keep a detail table open: the split belongs
+    // to a session the service is no longer answering for.
+    closeModelsSplit();
     if (!banner) {
       banner = mountBanner(notice, {
         tone: 'warning',
@@ -209,6 +313,7 @@ function render(data) {
   }
   clearNotice();
   paintCells(cellNodes, data);
+  paintModels(data);
   const streaming = data.status === 'streaming';
   ui.dot.dataset.state = dotState(data.status);
   const quiet = (data.live?.charsPerSecond ?? 0) < 5;
@@ -271,6 +376,7 @@ async function poll() {
   } catch (error) {
     if (asked !== sessionId) return;
     failures += 1;
+    closeModelsSplit();
     const code = error instanceof HostRequestError ? error.code : '';
     if (!banner) {
       banner = mountBanner(notice, {
@@ -317,6 +423,13 @@ host.onReady((ctx) => {
     mounted = true;
     ui = build();
     cellNodes = mountCells(ui.grid);
+    ui.modelsToggle.addEventListener('click', () => {
+      modelsOpen = !modelsOpen;
+      if (current) paintModels(current);
+      // The chip opens a table below it: the section grows, so measure again.
+      fitHeight();
+      requestAnimationFrame(fitHeight);
+    });
     const observer = new ResizeObserver(() => {
       if (current) drawSpark(current);
     });
@@ -366,8 +479,11 @@ host.onReady((ctx) => {
   sessionId = nextSession;
   current = null;
   clearNotice();
-  // The cells describe the session that left; painted empty, they cannot sit
-  // under the new session's name until its first answer lands.
+  // The cells and the model split describe the session that left; painted
+  // empty, they cannot sit under the new session's name until its first
+  // answer lands.
+  closeModelsSplit();
+  if (ui.models) ui.models.hidden = true;
   paintCells(cellNodes, {});
   drawSpark({ points: [] });
   fitHeight();

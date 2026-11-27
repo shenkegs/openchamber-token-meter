@@ -7896,10 +7896,27 @@ function createService({
         delete answer.seriesLong;
         delete answer.seriesWide;
         delete answer.subagents;
-        delete answer.cost;
-        delete answer.models;
         delete answer.turn;
         delete answer.rates;
+        delete answer.models;
+        const statusModels = answer.cost?.models;
+        delete answer.cost;
+        if (Array.isArray(statusModels)) {
+          answer.cost = {
+            models: statusModels.map((entry) => ({
+              avgTps: entry.avgTps ?? 0,
+              consumed: entry.consumed ?? 0,
+              model: entry.model,
+              name: entry.name ?? null,
+              peakTps: entry.peakTps ?? 0,
+              provider: entry.provider,
+              steps: entry.steps ?? 0,
+              tokens: entry.tokens ?? null,
+              ttftMs: entry.ttftMs ?? null,
+              unpriced: entry.unpriced === true
+            }))
+          };
+        }
       } else if (url.searchParams.get("steps") === String(answer.stepsSeq))
         delete answer.steps;
       json(res, 200, {

@@ -78,7 +78,9 @@ https://github.com/omkardamame/openchamber-token-meter.git
   the ceiling toggle (session or this turn), and the reader's own clock in their
   timezone.
 - **Work Status** — the same speed and totals as a compact strip in the chat
-  panel, so the speed sits next to the conversation.
+  panel, so the speed sits next to the conversation. A session that ran more
+  than one model gets an `N models` chip: it opens a five-row table (steps,
+  share, cache hit, average rate, consumed) per model.
 
 ## API value, and what is billed
 

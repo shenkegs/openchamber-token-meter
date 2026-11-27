@@ -2833,6 +2833,50 @@ try {
     /IN/.test(sIdle.text) && !/API/.test(sIdle.text) && !/\$/.test(sIdle.text),
     sIdle.text.slice(0, 60),
   );
+  // The strip's own per-model split: the service sends it a slim cost.models,
+  // and the chip opens five rows — the ones that say which model did the work.
+  const twoModelsStatus = state({
+    cost: {
+      ...state().cost,
+      models: [
+        { apiValue: null, unpriced: true, consumed: 23_699_636, model: 'u-plan/u2-flash', steps: 125, tokens: { input: 507488, output: 42270, reasoning: 84113, cacheRead: 23_065_765, cacheWrite: 0 }, avgTps: 192.4, peakTps: 570.5, ttftMs: 1868 },
+        { apiValue: null, unpriced: true, consumed: 5_251_764, model: 'stepfun-cn/step-5-preview', steps: 38, tokens: { input: 1080512, output: 320, reasoning: 41, cacheRead: 401200, cacheWrite: 0 }, avgTps: 62, peakTps: 412, ttftMs: 6500 },
+      ],
+    },
+  });
+  await status.set(twoModelsStatus);
+  const sChip = await status.read();
+  check(
+    'status offers the models chip for a multi-model session',
+    sChip.modelsToggleHidden === false && /2 models/.test(sChip.modelsToggleText ?? '') && sChip.modelsDetailDisplay === 'none',
+    `${sChip.modelsToggleHidden} "${sChip.modelsToggleText}" ${sChip.modelsDetailDisplay}`,
+  );
+  await status.click('.models-toggle');
+  const sSplit = await status.read();
+  check(
+    'status opens the by-model table with its five rows',
+    sSplit.modelsDetailDisplay === 'block' &&
+      /Steps 125 38/.test(sSplit.modelsDetailText ?? '') &&
+      /Cache hit 97\.3% 7\.6%/.test(sSplit.modelsDetailText ?? '') &&
+      /Consumed 23\.7M 5\.3M/.test(sSplit.modelsDetailText ?? ''),
+    String(sSplit.modelsDetailText).slice(0, 160),
+  );
+  const sHeights = await status.heights();
+  check(
+    'the open split still fits the section height cap',
+    sHeights.length > 0 && sHeights[sHeights.length - 1] <= 320,
+    `last height ${sHeights[sHeights.length - 1]}`,
+  );
+  await status.click('.models-toggle');
+  const sClosed = await status.read();
+  check('status closes the by-model table again', sClosed.modelsDetailDisplay === 'none', String(sClosed.modelsDetailDisplay));
+  await status.switchSession(state({ status: 'idle' }), 'ses_status_next');
+  const sSwitch = await status.read();
+  check(
+    'status clears the chip and the table the moment the session switches',
+    sSwitch.modelsToggleHidden === true && sSwitch.modelsDetailDisplay === 'none',
+    `${sSwitch.modelsToggleHidden} ${sSwitch.modelsDetailDisplay}`,
+  );
   // The service sends this section only the fields it draws. A reduced answer
   // must paint the same cells and spark: a field this frame still reads would
   // show up as a missing cell or an exception.

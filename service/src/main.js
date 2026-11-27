@@ -828,10 +828,32 @@ export function createService({
         delete answer.seriesLong;
         delete answer.seriesWide;
         delete answer.subagents;
-        delete answer.cost;
-        delete answer.models;
         delete answer.turn;
         delete answer.rates;
+        delete answer.models;
+        // The section keeps one thing from the cost answer: the per-model
+        // split, a few hundred bytes per model, so its chip can offer the
+        // same numbers the panel's Session details does. Everything else in
+        // the cost is pricing this surface never draws, and the entries are
+        // trimmed to the fields it reads.
+        const statusModels = answer.cost?.models;
+        delete answer.cost;
+        if (Array.isArray(statusModels)) {
+          answer.cost = {
+            models: statusModels.map((entry) => ({
+              avgTps: entry.avgTps ?? 0,
+              consumed: entry.consumed ?? 0,
+              model: entry.model,
+              name: entry.name ?? null,
+              peakTps: entry.peakTps ?? 0,
+              provider: entry.provider,
+              steps: entry.steps ?? 0,
+              tokens: entry.tokens ?? null,
+              ttftMs: entry.ttftMs ?? null,
+              unpriced: entry.unpriced === true,
+            })),
+          };
+        }
       } else if (url.searchParams.get('steps') === String(answer.stepsSeq)) delete answer.steps;
       json(res, 200, {
         ...answer,
